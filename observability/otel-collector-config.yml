@@ -22,10 +22,15 @@ processors:
         - 'IsMatch(body, ".*/health.*")'
 
   tail_sampling:
-    decision_wait: 5s
+    decision_wait: 30s
     num_traces: 10000
     expected_new_traces_per_sec: 50
     policies:
+      - name: keep-exemplars
+        type: boolean_attribute
+        boolean_attribute:
+          key: prometheus.exemplar
+          value: true
       - name: keep-refund-required
         type: boolean_attribute
         boolean_attribute:
@@ -39,10 +44,8 @@ processors:
         type: latency
         latency:
           threshold_ms: 1000
-      - name: sample-routine-ok
-        type: probabilistic
-        probabilistic:
-          sampling_percentage: 10
+      # HTTP middleware marks 10% of routine trace IDs for exemplars.
+      # Avoid independently resampling those same requests here.
 
 exporters:
   otlp/tempo:

@@ -57,7 +57,8 @@ async def correlation_middleware(request: Request, call_next):
 
 def gateway_error(code: str, message: str):
     mark_span_error(code, 503, message)
-    log.warning("gateway error %s: %s", code, message, extra={"error_code": code})
+    log.error("gateway error %s: %s", code, message,
+              extra={"error_code": code, "errorCode": code})
     return JSONResponse(
         status_code=503,
         content={
@@ -80,6 +81,7 @@ def health():
 @app.post("/charge")
 async def charge(body: Charge):
     mode = state["mode"]
+    log.info("processing charge", extra={"bookingId": body.bookingId, "mode": mode})
     set_span_attributes(
         **{
             "app.operation": "gateway_charge",
@@ -126,6 +128,7 @@ async def charge(body: Charge):
                 "Unexpected payment gateway response"
             )
 
+    log.info("charge approved", extra={"bookingId": body.bookingId, "mode": mode})
     set_span_attributes(**{"payment.status": "APPROVED"})
     return {
         "status": "APPROVED",

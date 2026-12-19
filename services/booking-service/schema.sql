@@ -40,3 +40,12 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   updated_at    DATETIME     NOT NULL,
   PRIMARY KEY (idem_key)
 );
+
+CREATE TABLE IF NOT EXISTS refund_incidents (
+  reference VARCHAR(80) PRIMARY KEY,
+  booking_id VARCHAR(36) NOT NULL,
+  created_at DATETIME NOT NULL,
+  resolved_at DATETIME NULL,
+  INDEX ix_refund_incidents_resolved_at (resolved_at),
+  FOREIGN KEY (booking_id) REFERENCES bookings(id)
+);

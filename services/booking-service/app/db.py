@@ -36,6 +36,14 @@ bookings = Table(
     Index("ix_bookings_status_expiry", "status", "hold_expires_at"),
 )
 
+refund_incidents = Table(
+    "refund_incidents", metadata,
+    Column("reference", String(80), primary_key=True),
+    Column("booking_id", String(36), ForeignKey("bookings.id"), nullable=False),
+    Column("created_at", DateTime, nullable=False),
+    Column("resolved_at", DateTime, nullable=True, index=True),
+)
+
 booking_seats = Table(
     "booking_seats", metadata,
     Column("booking_id", String(36), ForeignKey("bookings.id"), primary_key=True),
@@ -175,16 +183,61 @@ def mark_expired(booking_id: str, now: datetime, stale_before: datetime) -> bool
         return conn.execute(stmt).rowcount == 1
 
 
-def expire_due_bookings(now: datetime, stale_before: datetime) -> int:
-    """HELD -> EXPIRED for every booking whose hold has passed.
-    Touches only HELD rows, so it never changes a CONFIRMED booking and is safe to run twice."""
-    stmt = (update(bookings)
-            .where(bookings.c.status == "HELD",
-                   bookings.c.hold_expires_at <= now,
-                   _lock_is_free(stale_before))
-            .values(status="EXPIRED", updated_at=now))
+def expire_due_by_event(now: datetime, stale_before: datetime) -> dict[int, int]:
+    """Count only transitions won by this worker, grouped by event."""
+    due = (bookings.c.status == "HELD", bookings.c.hold_expires_at <= now,
+           _lock_is_free(stale_before))
     with get_engine().begin() as conn:
-        return conn.execute(stmt).rowcount
+        events = conn.scalars(select(bookings.c.event_id).where(*due).distinct()
+                              .order_by(bookings.c.event_id)).all()
+        counts = {}
+        for event in events:
+            changed = conn.execute(update(bookings).where(*due, bookings.c.event_id == event)
+                                   .values(status="EXPIRED", updated_at=now)).rowcount
+            if changed:
+                counts[event] = changed
+        return counts
+
+
+def expire_due_bookings(now: datetime, stale_before: datetime) -> int:
+    return sum(expire_due_by_event(now, stale_before).values())
+
+
+def record_refund_required(booking_id: str, payment_id: str | None,
+                           idem_key: str, now: datetime) -> bool:
+    """Record exposure and release our lock together. Replays never reopen a refund."""
+    ref = "payment:" + payment_id if payment_id else "booking:" + booking_id
+    with get_engine().begin() as conn:
+        conn.execute(update(bookings)
+                     .where(bookings.c.id == booking_id, bookings.c.pay_lock == idem_key)
+                     .values(pay_lock=None, pay_locked_at=None, updated_at=now))
+        existing = conn.scalar(select(refund_incidents.c.booking_id)
+                               .where(refund_incidents.c.reference == ref).with_for_update())
+        if existing is not None:
+            if existing != booking_id:
+                raise ValueError("Payment already associated with another booking")
+            return False
+        conn.execute(insert(refund_incidents).values(
+            reference=ref, booking_id=booking_id, created_at=now))
+        return True
+
+
+def resolve_refund(reference: str, now: datetime) -> bool:
+    """Call only after an external refund has been confirmed."""
+    with get_engine().begin() as conn:
+        return conn.execute(update(refund_incidents)
+                            .where(refund_incidents.c.reference == reference,
+                                   refund_incidents.c.resolved_at.is_(None))
+                            .values(resolved_at=now)).rowcount == 1
+
+
+def outstanding_inr_by_event():
+    stmt = (select(bookings.c.event_id, func.sum(bookings.c.amount))
+            .select_from(refund_incidents.join(bookings))
+            .where(refund_incidents.c.resolved_at.is_(None))
+            .group_by(bookings.c.event_id))
+    with get_engine().connect() as conn:
+        return dict(conn.execute(stmt).all())
 
 
 def count_by_status() -> dict[str, int]:

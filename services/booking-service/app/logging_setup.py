@@ -1,5 +1,6 @@
 """JSON logs to the console, with correlation id, trace id, and PII redaction."""
 import logging
+from collections.abc import Mapping
 import os
 import re
 import sys
@@ -25,6 +26,9 @@ _PII_KEYS = frozenset({
     "idempotencykey",
     "idempotency_key",
     "idem_key",
+    "idemkey",
+    "apikey",
+    "setcookie",
 })
 _STD_LOG_ATTRS = frozenset(
     logging.LogRecord("", 0, "", 0, "", (), None).__dict__.keys()
@@ -36,6 +40,7 @@ def _is_sensitive_key(key: str) -> bool:
     norm = key.lower().replace("-", "_")
     return (
         norm in _PII_KEYS
+        or re.sub(r"[^a-z0-9]", "", norm) in _PII_KEYS
         or "email" in norm
         or "idempotency" in norm
         or "password" in norm
@@ -44,18 +49,20 @@ def _is_sensitive_key(key: str) -> bool:
     )
 
 
-def _scrub_value(value):
+def _scrub_value(value, depth=0):
+    if depth > 16:
+        return "[REDACTED]"
     if isinstance(value, str):
         return _EMAIL_RE.sub("[REDACTED]", value)
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {
-            k: "[REDACTED]" if _is_sensitive_key(str(k)) else _scrub_value(v)
+            k: "[REDACTED]" if _is_sensitive_key(str(k)) else _scrub_value(v, depth + 1)
             for k, v in value.items()
         }
     if isinstance(value, list):
-        return [_scrub_value(v) for v in value]
+        return [_scrub_value(v, depth + 1) for v in value]
     if isinstance(value, tuple):
-        return tuple(_scrub_value(v) for v in value)
+        return tuple(_scrub_value(v, depth + 1) for v in value)
     return value
 
 
@@ -97,13 +104,9 @@ class _CorrelationFilter(logging.Filter):
 
 class _PIIRedactionFilter(logging.Filter):
     def filter(self, record):
-        if isinstance(record.msg, str):
-            record.msg = _EMAIL_RE.sub("[REDACTED]", record.msg)
-        if record.args:
-            if isinstance(record.args, dict):
-                record.args = _scrub_value(record.args)
-            elif isinstance(record.args, tuple):
-                record.args = tuple(_scrub_value(a) for a in record.args)
+        record.msg = _scrub_value(record.msg)
+        record.args = _scrub_value(record.args)
+        record.correlationId = _scrub_value(getattr(record, "correlationId", "-"))
         for key in list(record.__dict__.keys()):
             if key in _STD_LOG_ATTRS or key in _CONTEXT_ATTRS:
                 continue

@@ -10,12 +10,14 @@ from opentelemetry import context as otel_context
 from opentelemetry.trace import Link, SpanKind, Status, StatusCode
 
 from . import config, db, rules, tracing
-from .metrics import BOOKINGS_TOTAL
+from prometheus_client import Counter
 
 log = logging.getLogger("seat-service")
 
 
-_CORRIDORS = {1: "western", 2: "central", 3: "harbour"}
+SEAT_HOLDS_EXPIRED = Counter(
+    "seat_holds_expired_total", "Expired seat rows released by the background sweep"
+)
 
 
 def _run_expiry_sweep() -> tuple[int, list[tuple[str, int]]]:
@@ -69,18 +71,9 @@ async def run_forever() -> None:
     while True:
         try:
             # the DB call blocks, so run it in a worker thread and keep the event loop free
-            expired, expired_refs = await asyncio.to_thread(_run_expiry_sweep)
+            expired, _ = await asyncio.to_thread(_run_expiry_sweep)
             if expired:
-                seen_bookings: set[str] = set()
-                for bid, eid in expired_refs:
-                    if bid in seen_bookings:
-                        continue
-                    seen_bookings.add(bid)
-                    BOOKINGS_TOTAL.labels(
-                        service="seat-service",
-                        route_corridor=_CORRIDORS.get(eid, "unknown"),
-                        status="EXPIRED",
-                    ).inc()
+                SEAT_HOLDS_EXPIRED.inc(expired)
                 log.info("expiry job released %s expired hold(s)", expired)
         except Exception as exc:  # a DB outage must not kill the job; try again next round
             tracer = tracing.get_tracer()

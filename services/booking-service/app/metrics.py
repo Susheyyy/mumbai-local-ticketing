@@ -14,17 +14,29 @@ Never use bookingId, customerEmail, seat_no, idem_key, or trace_id as labels.
 """
 import time
 from fastapi import FastAPI, Request, Response
-from prometheus_client import Counter, Gauge, Histogram, REGISTRY
+from prometheus_client import Counter, Histogram, REGISTRY
+from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.openmetrics.exposition import (
     CONTENT_TYPE_LATEST as OPENMETRICS_CONTENT_TYPE,
     generate_latest as generate_openmetrics,
 )
 
-try:
-    from .logging_setup import get_current_trace_id
-except ImportError:
-    def get_current_trace_id() -> str | None:
+from opentelemetry import trace
+from .logging_setup import get_current_trace_id
+
+_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+
+
+def _exemplar(status_code: int, duration: float):
+    span = trace.get_current_span()
+    tid = get_current_trace_id()
+    if not tid or not span.is_recording() or not span.get_span_context().trace_flags.sampled:
         return None
+    # Select routine requests consistently across hops. Keep every slow/error exemplar.
+    if status_code < 400 and duration < 1 and int(tid, 16) % 10:
+        return None
+    span.set_attribute("prometheus.exemplar", True)
+    return {"trace_id": tid}
 
 
 HTTP_REQUESTS_TOTAL = Counter(
@@ -70,18 +82,39 @@ REFUND_REQUIRED_TRANSACTIONS_TOTAL = Counter(
     ["service", "route_corridor"],
 )
 
-REFUND_REQUIRED_AMOUNT_INR = Gauge(
-    "refund_required_amount_inr",
-    "Current total outstanding INR amount at risk in REFUND_REQUIRED state",
-    ["service", "route_corridor"],
-)
+
+_CORRIDORS = {1: "western", 2: "central", 3: "harbour"}
+
+
+def corridor_label(event_id: int) -> str:
+    return _CORRIDORS.get(event_id, "unknown")
+
+
+class RefundExposure:
+    def describe(self):
+        yield GaugeMetricFamily("refund_required_amount_inr", "Outstanding unrefunded INR",
+                                labels=["service", "route_corridor"])
+
+    def collect(self):
+        from . import db
+
+        gauge = next(self.describe())
+        totals = dict.fromkeys((*_CORRIDORS.values(), "unknown"), 0)
+        for event, amount in db.outstanding_inr_by_event().items():
+            totals[corridor_label(event)] += amount
+        for corridor, amount in totals.items():
+            gauge.add_metric(["booking-service", corridor], float(amount))
+        yield gauge
+
+
+REGISTRY.register(RefundExposure())
 
 
 def _get_route_template(request: Request) -> str:
     route = request.scope.get("route")
     if route and hasattr(route, "path"):
         return route.path
-    return request.url.path
+    return "unmatched"
 
 
 def setup_metrics(app: FastAPI, service_name: str) -> None:
@@ -101,9 +134,8 @@ def setup_metrics(app: FastAPI, service_name: str) -> None:
         finally:
             duration = time.perf_counter() - start
             route = _get_route_template(request)
-            method = request.method
-            tid = get_current_trace_id()
-            exemplar = {"trace_id": tid} if tid else None
+            method = request.method if request.method in _METHODS else "OTHER"
+            exemplar = _exemplar(status_code, duration)
 
             HTTP_REQUESTS_TOTAL.labels(
                 service=service_name,

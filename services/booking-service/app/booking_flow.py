@@ -20,20 +20,14 @@ from . import clients, clock, config, db, rules, tracing
 from .errors import AppError, error_body
 from .metrics import (
     BOOKINGS_TOTAL,
+    corridor_label as _corridor,
     IDEMPOTENCY_REPLAYS_TOTAL,
     PAYMENTS_TOTAL,
-    REFUND_REQUIRED_AMOUNT_INR,
     REFUND_REQUIRED_TRANSACTIONS_TOTAL,
     SEAT_BOOKING_CONFLICTS_TOTAL,
 )
 
 SERVICE_NAME = "booking-service"
-_CORRIDORS = {1: "western", 2: "central", 3: "harbour"}
-
-
-def _corridor(event_id: int) -> str:
-    return _CORRIDORS.get(event_id, "unknown")
-
 log = logging.getLogger(SERVICE_NAME)
 
 
@@ -254,7 +248,7 @@ def pay(booking_id: str, idem_key: str) -> dict:
         except clients.SeatConfirmRejected as rej:
             # Known gap (report section 9): the payment went through but Seat has
             # already released the hold. A real system would refund automatically.
-            db.release_pay_lock(booking_id, idem_key, clock.now())
+            new_incident = db.record_refund_required(booking_id, payment_id, idem_key, clock.now())
             db.mark_expired(booking_id, clock.now(), _stale_before(clock.now()))
             pay_span.set_attribute("booking.status", rules.EXPIRED)
             pay_span.set_attribute("booking.outcome", "REFUND_REQUIRED")
@@ -287,25 +281,21 @@ def pay(booking_id: str, idem_key: str) -> dict:
                 rspan.set_status(Status(StatusCode.ERROR, "REFUND_REQUIRED"))
 
             corridor = _corridor(b["event_id"])
-            amount_inr = float(b["amount"])
-            PAYMENTS_TOTAL.labels(
-                service=SERVICE_NAME,
-                status="REFUND_REQUIRED",
-                error_code="HOLD_EXPIRED",
-            ).inc()
-            BOOKINGS_TOTAL.labels(
-                service=SERVICE_NAME,
-                route_corridor=corridor,
-                status="REFUND_REQUIRED",
-            ).inc()
-            REFUND_REQUIRED_TRANSACTIONS_TOTAL.labels(
-                service=SERVICE_NAME,
-                route_corridor=corridor,
-            ).inc()
-            REFUND_REQUIRED_AMOUNT_INR.labels(
-                service=SERVICE_NAME,
-                route_corridor=corridor,
-            ).inc(amount_inr)
+            if new_incident:
+                PAYMENTS_TOTAL.labels(
+                    service=SERVICE_NAME,
+                    status="REFUND_REQUIRED",
+                    error_code="HOLD_EXPIRED",
+                ).inc()
+                BOOKINGS_TOTAL.labels(
+                    service=SERVICE_NAME,
+                    route_corridor=corridor,
+                    status="REFUND_REQUIRED",
+                ).inc()
+                REFUND_REQUIRED_TRANSACTIONS_TOTAL.labels(
+                    service=SERVICE_NAME,
+                    route_corridor=corridor,
+                ).inc()
 
             log.error("REFUND_REQUIRED: paid but seats could not be confirmed (%s)", rej.code,
                       extra={"bookingId": booking_id, "paymentId": payment_id})
@@ -387,18 +377,19 @@ def expire_due() -> dict:
     """Mark every HELD booking whose hold time has passed as EXPIRED. Safe to run twice."""
     tracing.set_span_attributes(**{"app.operation": "expire_bookings"})
     now = clock.now()
-    count = db.expire_due_bookings(now, _stale_before(now))
+    counts = db.expire_due_by_event(now, _stale_before(now))
+    count = sum(counts.values())
     tracing.set_span_attributes(
         **{
             "booking.expired_count": count,
             "booking.status": rules.EXPIRED if count else None,
         }
     )
-    if count > 0:
+    for event_id, expired in counts.items():
         BOOKINGS_TOTAL.labels(
             service=SERVICE_NAME,
-            route_corridor="all",
+            route_corridor=_corridor(event_id),
             status=rules.EXPIRED,
-        ).inc(count)
+        ).inc(expired)
     log.info("expiry run", extra={"expiredCount": count})
     return {"expiredCount": count}
