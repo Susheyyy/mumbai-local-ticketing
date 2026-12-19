@@ -20,7 +20,7 @@ def clear_spans():
 
 
 def test_expiry_job_emits_no_spans_when_nothing_expired():
-    assert expiry_job._run_expiry_sweep() == 0
+    assert expiry_job._run_expiry_sweep() == (0, [])
     assert _exporter.get_finished_spans() == ()
 
 
@@ -41,8 +41,9 @@ def test_expiry_job_links_to_originating_hold_trace(monkeypatch):
 
     _exporter.clear()
 
-    expired = expiry_job._run_expiry_sweep()
+    expired, expired_refs = expiry_job._run_expiry_sweep()
     assert expired == 1
+    assert expired_refs == [("b-exp-link", 1)]
 
     exp_spans = _exporter.get_finished_spans()
     job_span = next(s for s in exp_spans if s.name == "seat.expiry_job")

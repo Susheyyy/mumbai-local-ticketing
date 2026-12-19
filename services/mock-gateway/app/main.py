@@ -5,17 +5,17 @@ import asyncio
 import os
 import random
 import uuid
-from contextvars import ContextVar
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from .logging_setup import correlation_id_var, setup_logging
 from .metrics import setup_metrics
 
 from .tracing import mark_span_error, set_span_attributes, setup_tracing
 
 SERVICE_NAME = "mock-gateway"
-correlation_id_var: ContextVar[str] = ContextVar("correlation_id", default="-")
+log = setup_logging(SERVICE_NAME)
 
 app = FastAPI(title="Mock Payment Gateway", version="1.1.0")
 setup_metrics(app, "mock-gateway")
@@ -48,13 +48,16 @@ async def correlation_middleware(request: Request, call_next):
     cid = request.headers.get("X-Correlation-Id") or str(uuid.uuid4())
     correlation_id_var.set(cid)
     set_span_attributes(**{"service.name": SERVICE_NAME, "correlation.id": cid})
+    log.info("request %s %s", request.method, request.url.path)
     response = await call_next(request)
     response.headers["X-Correlation-Id"] = cid
+    log.info("response %s", response.status_code)
     return response
 
 
 def gateway_error(code: str, message: str):
     mark_span_error(code, 503, message)
+    log.warning("gateway error %s: %s", code, message, extra={"error_code": code})
     return JSONResponse(
         status_code=503,
         content={
