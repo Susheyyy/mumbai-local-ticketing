@@ -6,6 +6,8 @@ import logging
 from decimal import Decimal
 
 import httpx
+from opentelemetry import propagate, trace
+from opentelemetry.trace import Status, StatusCode
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -13,6 +15,7 @@ from . import config
 from .db import engine
 from .errors import AppError
 from .logging_setup import correlation_id_var
+from .tracing import set_span_attributes
 
 log = logging.getLogger("payment-service")
 
@@ -27,6 +30,14 @@ def process_payment(
     idempotency_key: str,
 ) -> dict:
     """BR4: replay identical requests; reject key reuse with a different body."""
+    set_span_attributes(
+        **{
+            "app.operation": "process_payment",
+            "booking.id": booking_id,
+            "booking.amount_inr": float(amount),
+            "idempotent.replayed": False,
+        }
+    )
     if engine is None:
         raise AppError(503, "DATABASE_UNAVAILABLE", "Payment database is not configured")
 
@@ -91,6 +102,12 @@ def process_payment(
             )
 
         log.info("Idempotent payment replay for booking %s", booking_id)
+        set_span_attributes(
+            **{
+                "idempotent.replayed": True,
+                "payment.status": str(saved_body.get("status", "REPLAYED")).upper(),
+            }
+        )
         return saved_body
 
 
@@ -123,18 +140,25 @@ def process_payment(
 
     cid = correlation_id_var.get()
     gateway_url = config.GATEWAY_URL.rstrip("/") + "/charge"
+    outgoing_headers = {"X-Correlation-Id": cid}
+    propagate.inject(outgoing_headers)
 
     try:
         response = httpx.post(
             gateway_url,
             json={"bookingId": booking_id, "amount": float(amount)},
-            headers={"X-Correlation-Id": cid},
+            headers=outgoing_headers,
             timeout=config.GATEWAY_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
         gateway_body = response.json()
     except (httpx.HTTPError, ValueError) as exc:
         log.warning("Payment gateway unavailable: %s", type(exc).__name__)
+        set_span_attributes(**{"payment.status": "FAILED", "error.code": "PAYMENT_GATEWAY_UNAVAILABLE"})
+        span = trace.get_current_span()
+        if span.is_recording():
+            span.record_exception(exc)
+            span.set_status(Status(StatusCode.ERROR, "PAYMENT_GATEWAY_UNAVAILABLE"))
         body = {
             "code": "PAYMENT_GATEWAY_UNAVAILABLE",
             "message": "Payment gateway is unavailable",
@@ -181,4 +205,5 @@ def process_payment(
             {"key": idempotency_key, "body": _json(result)},
         )
 
+    set_span_attributes(**{"payment.status": str(result["status"]).upper()})
     return result

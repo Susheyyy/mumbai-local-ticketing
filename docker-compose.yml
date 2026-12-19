@@ -31,6 +31,8 @@ services:
     mem_limit: 192m
     environment:
       PORT: 8005
+      OTEL_SERVICE_NAME: mock-gateway
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
     ports:
       - "8005:8005"
     healthcheck:
@@ -53,6 +55,8 @@ services:
       DB_URL: mysql+pymysql://seat_user:seat_pass@mysql:3306/seat_db
       HOLD_SECONDS: ${HOLD_SECONDS:-30}
       EXPIRY_INTERVAL_SECONDS: ${EXPIRY_INTERVAL_SECONDS:-5}
+      OTEL_SERVICE_NAME: seat-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
     ports:
       - "8002:8002"
     depends_on:
@@ -78,6 +82,8 @@ services:
       DB_URL: mysql+pymysql://payment_user:payment_pass@mysql:3306/payment_db
       GATEWAY_URL: http://mock-gateway:8005
       GATEWAY_TIMEOUT_SECONDS: ${GATEWAY_TIMEOUT_SECONDS:-5}
+      OTEL_SERVICE_NAME: payment-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
     ports:
       - "8003:8003"
     depends_on:
@@ -105,6 +111,8 @@ services:
       DB_URL: mysql+pymysql://notification_user:notification_pass@mysql:3306/notification_db
       NOTIFICATION_DELAY_SECONDS: ${NOTIFICATION_DELAY_SECONDS:-0.5}
       NOTIFICATION_FAILURE_RATE: ${NOTIFICATION_FAILURE_RATE:-0.10}
+      OTEL_SERVICE_NAME: notification-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
     ports:
       - "8004:8004"
     depends_on:
@@ -137,6 +145,8 @@ services:
       SERVICE_TIMEOUT_SECONDS: ${SERVICE_TIMEOUT_SECONDS:-3}
       PAYMENT_TIMEOUT_SECONDS: ${PAYMENT_TIMEOUT_SECONDS:-8}
       PAY_LOCK_TTL_SECONDS: ${PAY_LOCK_TTL_SECONDS:-60}
+      OTEL_SERVICE_NAME: booking-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
     ports:
       - "8001:8001"
     depends_on:

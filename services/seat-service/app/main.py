@@ -10,6 +10,7 @@ from . import config
 from .errors import (AppError, app_error_handler, validation_error_handler,
                      unhandled_error_handler)
 from .logging_setup import correlation_id_var, setup_logging
+from .tracing import set_span_attributes, setup_tracing
 
 SERVICE_NAME = "seat-service"
 log = setup_logging(SERVICE_NAME)
@@ -24,6 +25,7 @@ app.add_exception_handler(Exception, unhandled_error_handler)
 async def correlation_middleware(request: Request, call_next):
     cid = request.headers.get("X-Correlation-Id") or str(uuid.uuid4())
     correlation_id_var.set(cid)
+    set_span_attributes(**{"service.name": SERVICE_NAME, "correlation.id": cid})
     log.info("request %s %s", request.method, request.url.path)
     response = await call_next(request)
     response.headers["X-Correlation-Id"] = cid
@@ -39,3 +41,4 @@ def health():
 from .api.seats import router as seats_router  # noqa: E402
 
 app.include_router(seats_router)
+setup_tracing(app, SERVICE_NAME)

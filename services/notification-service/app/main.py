@@ -18,6 +18,7 @@ from .api import router as notifications_router
 from .errors import (AppError, app_error_handler, validation_error_handler,
                      unhandled_error_handler)
 from .logging_setup import correlation_id_var, setup_logging
+from .tracing import mark_span_error, set_span_attributes, setup_tracing
 
 SERVICE_NAME = "notification-service"
 log = setup_logging(SERVICE_NAME)
@@ -40,6 +41,7 @@ app.add_exception_handler(Exception, unhandled_error_handler)
 async def correlation_middleware(request: Request, call_next):
     cid = request.headers.get("X-Correlation-Id") or str(uuid.uuid4())
     correlation_id_var.set(cid)
+    set_span_attributes(**{"service.name": SERVICE_NAME, "correlation.id": cid})
     log.info("request %s %s", request.method, request.url.path)
     response = await call_next(request)
     response.headers["X-Correlation-Id"] = cid
@@ -66,8 +68,10 @@ class Degradation(BaseModel):
 async def degradation_middleware(request: Request, call_next):
     if request.url.path.startswith("/api/v1/notifications") and request.method == "POST":
         if degradation["delay_seconds"] > 0:
+            set_span_attributes(**{"notification.injected_delay_seconds": degradation["delay_seconds"]})
             await asyncio.sleep(degradation["delay_seconds"])
         if random.random() < degradation["failure_rate"]:
+            mark_span_error("NOTIFICATION_UNAVAILABLE", 503, "Notification provider temporarily unavailable")
             return JSONResponse(
                 status_code=503,
                 content={"code": "NOTIFICATION_UNAVAILABLE",
@@ -93,3 +97,4 @@ def health():
 
 
 app.include_router(notifications_router)
+setup_tracing(app, SERVICE_NAME)

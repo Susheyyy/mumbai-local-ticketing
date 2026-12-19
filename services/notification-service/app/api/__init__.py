@@ -11,6 +11,7 @@ from .. import db
 from ..errors import AppError
 from ..logging_setup import setup_logging
 from ..rules import validate_type
+from ..tracing import set_span_attributes
 
 log = setup_logging("notification-service")
 
@@ -43,6 +44,13 @@ def _to_out(row: db.Notification) -> NotificationOut:
 
 @router.post("", status_code=201)
 def create_notification(body: NotificationCreate):
+    set_span_attributes(
+        **{
+            "app.operation": "create_notification",
+            "booking.id": body.bookingId,
+            "notification.type": body.type,
+        }
+    )
     if not validate_type(body.type):
         raise AppError(400, "VALIDATION_ERROR", "type must be a non-empty string up to 64 chars")
 
@@ -70,6 +78,12 @@ def create_notification(body: NotificationCreate):
 
 @router.get("/{booking_id}", response_model=list[NotificationOut])
 def list_notifications(booking_id: str):
+    set_span_attributes(
+        **{
+            "app.operation": "list_notifications",
+            "booking.id": booking_id,
+        }
+    )
     session = db.SessionLocal()
     try:
         rows = (

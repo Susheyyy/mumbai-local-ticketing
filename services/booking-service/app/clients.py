@@ -11,6 +11,7 @@ If the team changes another service's request shape, only this file changes.
 import logging
 
 import httpx
+from opentelemetry import propagate
 
 from . import config
 from .errors import AppError
@@ -31,6 +32,7 @@ class SeatConfirmRejected(Exception):
 
 def _headers(extra: dict | None = None) -> dict:
     headers = {"X-Correlation-Id": correlation_id_var.get()}
+    propagate.inject(headers)
     if extra:
         headers.update(extra)
     return headers

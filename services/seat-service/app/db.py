@@ -132,6 +132,21 @@ def release_seats(event_id: int, seat_nos: list[str], booking_id: str) -> int:
         return conn.execute(stmt).rowcount
 
 
+def peek_expired_hold_bookings(now: datetime) -> list[tuple[str, int]]:
+    """Return distinct (booking_id, event_id) for HELD seats past their hold time."""
+    stmt = (
+        select(seats.c.booking_id, seats.c.event_id)
+        .distinct()
+        .where(
+            seats.c.status == HELD,
+            seats.c.hold_expires_at < now,
+            seats.c.booking_id.is_not(None),
+        )
+    )
+    with engine.connect() as conn:
+        return [(r.booking_id, int(r.event_id)) for r in conn.execute(stmt)]
+
+
 def expire_holds(now: datetime) -> int:
     """Every HELD seat whose hold has passed -> AVAILABLE. SOLD rows never match. Returns count."""
     stmt = (update(seats)

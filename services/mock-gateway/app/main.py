@@ -4,10 +4,17 @@
 import asyncio
 import os
 import random
+import uuid
+from contextvars import ContextVar
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+
+from .tracing import mark_span_error, set_span_attributes, setup_tracing
+
+SERVICE_NAME = "mock-gateway"
+correlation_id_var: ContextVar[str] = ContextVar("correlation_id", default="-")
 
 app = FastAPI(title="Mock Payment Gateway", version="1.1.0")
 
@@ -34,13 +41,24 @@ class Mode(BaseModel):
     mode: str
 
 
+@app.middleware("http")
+async def correlation_middleware(request: Request, call_next):
+    cid = request.headers.get("X-Correlation-Id") or str(uuid.uuid4())
+    correlation_id_var.set(cid)
+    set_span_attributes(**{"service.name": SERVICE_NAME, "correlation.id": cid})
+    response = await call_next(request)
+    response.headers["X-Correlation-Id"] = cid
+    return response
+
+
 def gateway_error(code: str, message: str):
+    mark_span_error(code, 503, message)
     return JSONResponse(
         status_code=503,
         content={
             "code": code,
             "message": message,
-            "correlationId": "-"
+            "correlationId": correlation_id_var.get(),
         }
     )
 
@@ -57,6 +75,14 @@ def health():
 @app.post("/charge")
 async def charge(body: Charge):
     mode = state["mode"]
+    set_span_attributes(
+        **{
+            "app.operation": "gateway_charge",
+            "gateway.mode": mode,
+            "booking.id": body.bookingId,
+            "booking.amount_inr": float(body.amount),
+        }
+    )
 
     # Existing failure modes
     if mode == "down":
@@ -95,6 +121,7 @@ async def charge(body: Charge):
                 "Unexpected payment gateway response"
             )
 
+    set_span_attributes(**{"payment.status": "APPROVED"})
     return {
         "status": "APPROVED",
         "bookingId": body.bookingId,
@@ -104,6 +131,7 @@ async def charge(body: Charge):
 
 @app.post("/admin/mode")
 def set_mode(body: Mode):
+    set_span_attributes(**{"app.operation": "set_gateway_mode", "gateway.mode": body.mode})
     allowed_modes = (
         "ok",
         "down",
@@ -114,14 +142,18 @@ def set_mode(body: Mode):
     )
 
     if body.mode not in allowed_modes:
+        mark_span_error("VALIDATION_ERROR", 400, f"Invalid mode: {body.mode}")
         return JSONResponse(
             status_code=400,
             content={
                 "code": "VALIDATION_ERROR",
                 "message": f"mode must be one of: {', '.join(allowed_modes)}",
-                "correlationId": "-"
+                "correlationId": correlation_id_var.get(),
             }
         )
 
     state["mode"] = body.mode
     return {"mode": state["mode"]}
+
+
+setup_tracing(app, SERVICE_NAME)
