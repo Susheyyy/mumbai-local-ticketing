@@ -53,6 +53,11 @@ exporters:
   otlphttp/loki:
     endpoint: http://loki:3100/otlp
 
+  otlphttp/grafana_cloud:
+    endpoint: https://otlp-gateway-prod-ap-south-1.grafana.net/otlp
+    headers:
+      Authorization: "Basic ${env:GRAFANA_CLOUD_OTLP_AUTH}"
+
   prometheus:
     endpoint: 0.0.0.0:8889
 
@@ -64,14 +69,14 @@ service:
     traces:
       receivers: [otlp]
       processors: [filter/drop_health, tail_sampling, batch]
-      exporters: [otlp/tempo, debug]
+      exporters: [otlp/tempo, otlphttp/grafana_cloud, debug]
 
     metrics:
       receivers: [otlp]
       processors: [batch]
-      exporters: [prometheus, debug]
+      exporters: [prometheus, otlphttp/grafana_cloud, debug]
 
     logs:
       receivers: [otlp]
       processors: [filter/drop_health, batch]
-      exporters: [otlphttp/loki, debug]
+      exporters: [otlphttp/loki, otlphttp/grafana_cloud, debug]
