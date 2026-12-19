@@ -244,11 +244,6 @@ def pay(booking_id: str, idem_key: str) -> dict:
                         extra={"bookingId": booking_id})
             raise
         payment_id = str(payment.get("paymentId") or payment.get("id") or "") or None
-        PAYMENTS_TOTAL.labels(
-            service=SERVICE_NAME,
-            status="SUCCESS",
-            error_code="NONE",
-        ).inc()
         if payment_id:
             pay_span.set_attribute("payment.id", payment_id)
         log.info("payment approved", extra={"bookingId": booking_id, "paymentId": payment_id})
@@ -334,6 +329,11 @@ def pay(booking_id: str, idem_key: str) -> dict:
             raise AppError(409, "INVALID_STATE_CHANGE", "Booking changed while it was being paid")
         pay_span.set_attribute("booking.status", rules.CONFIRMED)
         pay_span.set_attribute("booking.outcome", rules.CONFIRMED)
+        PAYMENTS_TOTAL.labels(
+            service=SERVICE_NAME,
+            status="SUCCESS",
+            error_code="NONE",
+        ).inc()
         BOOKINGS_TOTAL.labels(
             service=SERVICE_NAME,
             route_corridor=_corridor(b["event_id"]),

@@ -19,6 +19,8 @@ _PII_KEYS = (
     "password",
     "authorization",
     "cookie",
+    "idempotencyKey",
+    "idempotency_key",
 )
 
 
@@ -85,7 +87,8 @@ def _build_otlp_log_handler(service_name: str) -> logging.Handler | None:
         otlp_handler.addFilter(_CorrelationFilter())
         otlp_handler.addFilter(_PIIRedactionFilter())
         return otlp_handler
-    except ImportError:
+    except ImportError as exc:
+        sys.stderr.write(f"[logging_setup] OTLP log export disabled: {exc}\n")
         return None
 
 

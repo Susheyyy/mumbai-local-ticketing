@@ -15,7 +15,10 @@ from .metrics import BOOKINGS_TOTAL
 log = logging.getLogger("seat-service")
 
 
-def _run_expiry_sweep() -> int:
+_CORRIDORS = {1: "western", 2: "central", 3: "harbour"}
+
+
+def _run_expiry_sweep() -> tuple[int, list[tuple[str, int]]]:
     """Peek for expired holds without emitting idle poll spans; trace only real sweeps."""
     token = tracing.suppress_db_spans()
     try:
@@ -24,7 +27,7 @@ def _run_expiry_sweep() -> int:
         otel_context.detach(token)
 
     if not expired_refs:
-        return 0
+        return 0, []
 
     links = []
     for bid, eid in expired_refs:
@@ -59,20 +62,25 @@ def _run_expiry_sweep() -> int:
                     "booking.ids": ",".join(bid for bid, _ in expired_refs[:20]),
                 },
             )
-        return expired
+        return expired, expired_refs
 
 
 async def run_forever() -> None:
     while True:
         try:
             # the DB call blocks, so run it in a worker thread and keep the event loop free
-            expired = await asyncio.to_thread(_run_expiry_sweep)
+            expired, expired_refs = await asyncio.to_thread(_run_expiry_sweep)
             if expired:
-                BOOKINGS_TOTAL.labels(
-                    service="seat-service",
-                    route_corridor="all",
-                    status="EXPIRED",
-                ).inc(expired)
+                seen_bookings: set[str] = set()
+                for bid, eid in expired_refs:
+                    if bid in seen_bookings:
+                        continue
+                    seen_bookings.add(bid)
+                    BOOKINGS_TOTAL.labels(
+                        service="seat-service",
+                        route_corridor=_CORRIDORS.get(eid, "unknown"),
+                        status="EXPIRED",
+                    ).inc()
                 log.info("expiry job released %s expired hold(s)", expired)
         except Exception as exc:  # a DB outage must not kill the job; try again next round
             tracer = tracing.get_tracer()
