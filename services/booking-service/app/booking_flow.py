@@ -18,8 +18,23 @@ from opentelemetry.trace import Link, Status, StatusCode
 
 from . import clients, clock, config, db, rules, tracing
 from .errors import AppError, error_body
+from .metrics import (
+    BOOKINGS_TOTAL,
+    IDEMPOTENCY_REPLAYS_TOTAL,
+    PAYMENTS_TOTAL,
+    REFUND_REQUIRED_AMOUNT_INR,
+    REFUND_REQUIRED_TRANSACTIONS_TOTAL,
+    SEAT_BOOKING_CONFLICTS_TOTAL,
+)
 
-log = logging.getLogger("booking-service")
+SERVICE_NAME = "booking-service"
+_CORRIDORS = {1: "western", 2: "central", 3: "harbour"}
+
+
+def _corridor(event_id: int) -> str:
+    return _CORRIDORS.get(event_id, "unknown")
+
+log = logging.getLogger(SERVICE_NAME)
 
 
 def _view(b: dict) -> dict:
@@ -50,6 +65,11 @@ def _load(booking_id: str) -> dict:
     now = clock.now()
     if b["status"] == rules.HELD and rules.is_hold_expired(b["hold_expires_at"], now):
         if db.mark_expired(booking_id, now, _stale_before(now)):
+            BOOKINGS_TOTAL.labels(
+                service=SERVICE_NAME,
+                route_corridor=_corridor(b["event_id"]),
+                status=rules.EXPIRED,
+            ).inc()
             log.info("booking expired (found on read)", extra={"bookingId": booking_id})
         b = db.get_booking(booking_id)
     return b
@@ -79,6 +99,12 @@ def create_booking(event_id: int, seats: list[str], customer_email: str) -> dict
     try:
         clients.hold_seats(booking_id, event_id, seats)
     except AppError as exc:
+        if exc.status_code in (409, 422):
+            SEAT_BOOKING_CONFLICTS_TOTAL.labels(
+                service=SERVICE_NAME,
+                route_corridor=_corridor(event_id),
+                error_code=exc.code,
+            ).inc()
         if exc.status_code >= 500:
             # We do not know if Seat held the seats before failing; free them to be safe.
             clients.release_seats(booking_id, event_id, seats)
@@ -97,6 +123,11 @@ def create_booking(event_id: int, seats: list[str], customer_email: str) -> dict
 
     tracing.set_span_attributes(**{"booking.status": rules.HELD})
     tracing.record_booking_context(booking_id)
+    BOOKINGS_TOTAL.labels(
+        service=SERVICE_NAME,
+        route_corridor=_corridor(event_id),
+        status=rules.HELD,
+    ).inc()
     log.info("booking created", extra={"bookingId": booking_id, "seats": seats,
                                        "status": rules.HELD})
     return _view(db.get_booking(booking_id))
@@ -135,6 +166,10 @@ def pay_with_idempotency(booking_id: str, idem_key: str, path: str) -> tuple[int
                 "http.response.status_code": existing["response_code"],
             }
         )
+        IDEMPOTENCY_REPLAYS_TOTAL.labels(
+            service=SERVICE_NAME,
+            status=str(existing["response_code"]),
+        ).inc()
         log.info("idempotent replay: returning saved response",
                  extra={"bookingId": booking_id, "idempotencyKey": idem_key,
                         "savedStatus": existing["response_code"]})
@@ -198,12 +233,22 @@ def pay(booking_id: str, idem_key: str) -> dict:
             payment = clients.charge(booking_id, b["amount"], idem_key)
         except AppError as exc:
             db.release_pay_lock(booking_id, idem_key, clock.now())
+            PAYMENTS_TOTAL.labels(
+                service=SERVICE_NAME,
+                status="FAILED",
+                error_code=exc.code,
+            ).inc()
             pay_span.set_attribute("error.code", exc.code)
             pay_span.set_attribute("booking.status", rules.HELD)
             log.warning("payment failed; booking stays HELD: %s", exc.code,
                         extra={"bookingId": booking_id})
             raise
         payment_id = str(payment.get("paymentId") or payment.get("id") or "") or None
+        PAYMENTS_TOTAL.labels(
+            service=SERVICE_NAME,
+            status="SUCCESS",
+            error_code="NONE",
+        ).inc()
         if payment_id:
             pay_span.set_attribute("payment.id", payment_id)
         log.info("payment approved", extra={"bookingId": booking_id, "paymentId": payment_id})
@@ -246,6 +291,27 @@ def pay(booking_id: str, idem_key: str) -> dict:
                     rspan.set_attribute("payment.id", payment_id)
                 rspan.set_status(Status(StatusCode.ERROR, "REFUND_REQUIRED"))
 
+            corridor = _corridor(b["event_id"])
+            amount_inr = float(b["amount"])
+            PAYMENTS_TOTAL.labels(
+                service=SERVICE_NAME,
+                status="REFUND_REQUIRED",
+                error_code="HOLD_EXPIRED",
+            ).inc()
+            BOOKINGS_TOTAL.labels(
+                service=SERVICE_NAME,
+                route_corridor=corridor,
+                status="REFUND_REQUIRED",
+            ).inc()
+            REFUND_REQUIRED_TRANSACTIONS_TOTAL.labels(
+                service=SERVICE_NAME,
+                route_corridor=corridor,
+            ).inc()
+            REFUND_REQUIRED_AMOUNT_INR.labels(
+                service=SERVICE_NAME,
+                route_corridor=corridor,
+            ).inc(amount_inr)
+
             log.error("REFUND_REQUIRED: paid but seats could not be confirmed (%s)", rej.code,
                       extra={"bookingId": booking_id, "paymentId": payment_id})
             raise AppError(409, "HOLD_EXPIRED",
@@ -268,6 +334,11 @@ def pay(booking_id: str, idem_key: str) -> dict:
             raise AppError(409, "INVALID_STATE_CHANGE", "Booking changed while it was being paid")
         pay_span.set_attribute("booking.status", rules.CONFIRMED)
         pay_span.set_attribute("booking.outcome", rules.CONFIRMED)
+        BOOKINGS_TOTAL.labels(
+            service=SERVICE_NAME,
+            route_corridor=_corridor(b["event_id"]),
+            status=rules.CONFIRMED,
+        ).inc()
         log.info("booking confirmed", extra={"bookingId": booking_id, "status": rules.CONFIRMED})
 
         # Step 4: notification is best effort and cannot undo the booking.
@@ -296,6 +367,11 @@ def cancel(booking_id: str) -> dict:
         raise AppError(409, "PAYMENT_IN_PROGRESS",
                        "Booking is being paid right now and cannot be cancelled")
     tracing.set_span_attributes(**{"booking.status": rules.CANCELLED})
+    BOOKINGS_TOTAL.labels(
+        service=SERVICE_NAME,
+        route_corridor=_corridor(b["event_id"]),
+        status=rules.CANCELLED,
+    ).inc()
     log.info("booking cancelled", extra={"bookingId": booking_id, "status": rules.CANCELLED})
 
     # Booking is CANCELLED first, seats freed second: if the release call fails,
@@ -318,5 +394,11 @@ def expire_due() -> dict:
             "booking.status": rules.EXPIRED if count else None,
         }
     )
+    if count > 0:
+        BOOKINGS_TOTAL.labels(
+            service=SERVICE_NAME,
+            route_corridor="all",
+            status=rules.EXPIRED,
+        ).inc(count)
     log.info("expiry run", extra={"expiredCount": count})
     return {"expiredCount": count}

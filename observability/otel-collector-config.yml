@@ -10,6 +10,40 @@ receivers:
 processors:
   batch:
 
+  filter/drop_health:
+    error_mode: ignore
+    traces:
+      span:
+        - 'attributes["http.target"] == "/health"'
+        - 'attributes["url.path"] == "/health"'
+        - 'name == "GET /health"'
+    logs:
+      log_record:
+        - 'IsMatch(body, ".*/health.*")'
+
+  tail_sampling:
+    decision_wait: 5s
+    num_traces: 10000
+    expected_new_traces_per_sec: 50
+    policies:
+      - name: keep-refund-required
+        type: boolean_attribute
+        boolean_attribute:
+          key: booking.refund_required
+          value: true
+      - name: keep-errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      - name: keep-slow-traces
+        type: latency
+        latency:
+          threshold_ms: 1000
+      - name: sample-routine-ok
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: 10
+
 exporters:
   otlp/tempo:
     endpoint: tempo:4317
@@ -29,7 +63,7 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
+      processors: [filter/drop_health, tail_sampling, batch]
       exporters: [otlp/tempo, debug]
 
     metrics:
@@ -39,5 +73,5 @@ service:
 
     logs:
       receivers: [otlp]
-      processors: [batch]
+      processors: [filter/drop_health, batch]
       exporters: [otlphttp/loki, debug]

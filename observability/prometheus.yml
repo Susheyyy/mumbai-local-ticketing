@@ -10,3 +10,23 @@ scrape_configs:
   - job_name: otel-collector
     static_configs:
       - targets: ["otel-collector:8889"]
+
+  - job_name: booking-service
+    static_configs:
+      - targets: ["booking-service:8001"]
+
+  - job_name: seat-service
+    static_configs:
+      - targets: ["seat-service:8002"]
+
+  - job_name: payment-service
+    static_configs:
+      - targets: ["payment-service:8003"]
+
+  - job_name: notification-service
+    static_configs:
+      - targets: ["notification-service:8004"]
+
+  - job_name: mock-gateway
+    static_configs:
+      - targets: ["mock-gateway:8005"]

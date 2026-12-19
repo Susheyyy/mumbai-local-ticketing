@@ -19,6 +19,7 @@ from .errors import (AppError, app_error_handler, validation_error_handler,
                      unhandled_error_handler)
 from .logging_setup import correlation_id_var, setup_logging
 from .tracing import mark_span_error, set_span_attributes, setup_tracing
+from .metrics import setup_metrics
 
 SERVICE_NAME = "notification-service"
 log = setup_logging(SERVICE_NAME)
@@ -32,6 +33,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Notification Service", version="1.0.0", lifespan=lifespan)
+setup_metrics(app, SERVICE_NAME)
 app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(RequestValidationError, validation_error_handler)
 app.add_exception_handler(Exception, unhandled_error_handler)

@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from .metrics import setup_metrics
 
 from .tracing import mark_span_error, set_span_attributes, setup_tracing
 
@@ -17,6 +18,7 @@ SERVICE_NAME = "mock-gateway"
 correlation_id_var: ContextVar[str] = ContextVar("correlation_id", default="-")
 
 app = FastAPI(title="Mock Payment Gateway", version="1.1.0")
+setup_metrics(app, "mock-gateway")
 
 state = {"mode": "ok"}
 

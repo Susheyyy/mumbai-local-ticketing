@@ -14,6 +14,7 @@ from .errors import (AppError, app_error_handler, validation_error_handler,
                      unhandled_error_handler)
 from .logging_setup import correlation_id_var, setup_logging
 from .tracing import set_span_attributes, setup_tracing
+from .metrics import setup_metrics
 
 SERVICE_NAME = "payment-service"
 log = setup_logging(SERVICE_NAME)
@@ -31,6 +32,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Payment Service", version="1.0.0", lifespan=lifespan)
+setup_metrics(app, SERVICE_NAME)
 app.include_router(payments_router)
 app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(RequestValidationError, validation_error_handler)
