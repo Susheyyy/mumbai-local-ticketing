@@ -1,13 +1,13 @@
-
 receivers:
   otlp:
     protocols:
-      grpc:
-        endpoint: 0.0.0.0:4317
-      http:
-        endpoint: 0.0.0.0:4318
+      grpc: { endpoint: 0.0.0.0:4317 }
+      http: { endpoint: 0.0.0.0:4318 }
 
 processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 150
   batch:
 
   filter/drop_health:
@@ -21,49 +21,53 @@ processors:
       log_record:
         - 'IsMatch(body, ".*/health.*")'
 
+  transform/redact_pii:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - delete_key(attributes, "customerEmail")
+          - delete_key(attributes, "customer.email")
+          - replace_all_patterns(attributes, "value", "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", "[REDACTED_EMAIL]")
+    log_statements:
+      - context: log
+        statements:
+          - delete_key(attributes, "customerEmail")
+          - delete_key(attributes, "customer.email")
+          - replace_all_patterns(attributes, "value", "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", "[REDACTED_EMAIL]")
+          - replace_pattern(body, "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", "[REDACTED_EMAIL]")
+
   tail_sampling:
-    decision_wait: 30s
+    decision_wait: 5s
     num_traces: 10000
     expected_new_traces_per_sec: 50
     policies:
-      - name: keep-exemplars
-        type: boolean_attribute
-        boolean_attribute:
-          key: prometheus.exemplar
-          value: true
       - name: keep-refund-required
         type: boolean_attribute
-        boolean_attribute:
-          key: booking.refund_required
-          value: true
+        boolean_attribute: { key: booking.refund_required, value: true }
       - name: keep-errors
         type: status_code
-        status_code:
-          status_codes: [ERROR]
+        status_code: { status_codes: [ERROR] }
       - name: keep-slow-traces
         type: latency
-        latency:
-          threshold_ms: 1000
-      # HTTP middleware marks 10% of routine trace IDs for exemplars.
-      # Avoid independently resampling those same requests here.
+        latency: { threshold_ms: 1000 }
+      - name: sample-routine-ok
+        type: probabilistic
+        probabilistic: { sampling_percentage: 10 }
 
 exporters:
   otlp/tempo:
     endpoint: tempo:4317
-    tls:
-      insecure: true
-
+    tls: { insecure: true }
   otlphttp/loki:
     endpoint: http://loki:3100/otlp
-
   otlphttp/grafana_cloud:
     endpoint: https://otlp-gateway-prod-ap-south-1.grafana.net/otlp
     headers:
       Authorization: "Basic ${env:GRAFANA_CLOUD_OTLP_AUTH}"
-
   prometheus:
     endpoint: 0.0.0.0:8889
-
+    enable_open_metrics: true
   debug:
     verbosity: basic
 
@@ -71,15 +75,13 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [filter/drop_health, tail_sampling, batch]
+      processors: [memory_limiter, filter/drop_health, transform/redact_pii, tail_sampling, batch]
       exporters: [otlp/tempo, otlphttp/grafana_cloud, debug]
-
     metrics:
       receivers: [otlp]
-      processors: [batch]
+      processors: [memory_limiter, batch]
       exporters: [prometheus, otlphttp/grafana_cloud, debug]
-
     logs:
       receivers: [otlp]
-      processors: [filter/drop_health, batch]
+      processors: [memory_limiter, filter/drop_health, transform/redact_pii, batch]
       exporters: [otlphttp/loki, otlphttp/grafana_cloud, debug]
